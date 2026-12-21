@@ -252,6 +252,33 @@ func TestDoubleShiftReleaseTriggersWithinFourHundredMilliseconds(t *testing.T) {
 	}
 }
 
+func TestDoubleShiftHaloShowsThenEndsOnTheNextMouseMove(t *testing.T) {
+	// The host started while VS Code was focused: the activation halo is still
+	// pending, as in a session where no click happened yet.
+	app := &application{activationVisible: true, logger: log.New(io.Discard, "", 0)}
+	const gestureInput, mouseMoveInput = uint32(5_000), uint32(5_016)
+
+	app.requestManualHalo(gestureInput)
+	if visible, reason := visibilityState(app.manualVisible, app.activationVisible, false, true, false, false, false); !visible || reason != "double-shift" {
+		t.Fatalf("double-Shift in the focused window = (%t, %q), want (true, \"double-shift\")", visible, reason)
+	}
+	if manualHaloEnds(true, gestureInput, app.lastManualInput) {
+		t.Fatal("the requested halo ended before any further input")
+	}
+
+	if !manualHaloEnds(true, mouseMoveInput, app.lastManualInput) {
+		t.Fatal("a mouse move did not end the requested halo")
+	}
+	app.manualVisible = false
+	if visible, reason := visibilityState(app.manualVisible, app.activationVisible, false, true, false, false, true); visible || reason != "focused" {
+		t.Fatalf("after the mouse move = (%t, %q), want (false, \"focused\")", visible, reason)
+	}
+
+	if !manualHaloEnds(false, gestureInput, app.lastManualInput) {
+		t.Fatal("focus loss did not end the requested halo")
+	}
+}
+
 func TestActivationHaloDismissal(t *testing.T) {
 	tests := []struct {
 		name                                         string
@@ -340,47 +367,104 @@ func TestTaskbarThumbnailClassRecognition(t *testing.T) {
 
 func TestTaskbarThumbnailHoverRetainsHalosOutsideDuplicateMode(t *testing.T) {
 	const extendTopology = uint32(0x00000004)
-	if !taskbarHoverState(true, false, true, false, extendTopology) {
+	if !taskbarHoverState(true, false, true, false, false, extendTopology) {
 		t.Fatal("thumbnail hover did not retain halos in Extend mode")
 	}
-	if taskbarHoverState(true, false, true, false, displayConfigTopologyClone) {
+	if taskbarHoverState(true, false, true, false, false, displayConfigTopologyClone) {
 		t.Fatal("thumbnail hover bypassed Duplicate-mode protection")
 	}
-	if taskbarHoverState(true, false, true, true, extendTopology) {
+	if taskbarHoverState(true, false, true, false, true, extendTopology) {
 		t.Fatal("thumbnail hover ran while display topology was changing")
 	}
-	if !taskbarHoverState(false, true, false, true, displayConfigTopologyClone) {
+	if !taskbarHoverState(false, true, false, false, true, displayConfigTopologyClone) {
 		t.Fatal("direct taskbar hover was suppressed during a topology transition")
 	}
-	if taskbarHoverState(false, false, true, false, extendTopology) {
+	if taskbarHoverState(false, false, true, false, false, extendTopology) {
 		t.Fatal("an independently visible shell flyout started taskbar hover")
 	}
-	if taskbarHoverState(true, false, false, false, extendTopology) {
+	if taskbarHoverState(true, false, false, false, false, extendTopology) {
 		t.Fatal("taskbar hover remained active after the thumbnail flyout closed")
+	}
+}
+
+func TestTaskbarPreviewRetentionEndsOnInteraction(t *testing.T) {
+	const extendTopology = uint32(0x00000004)
+	if taskbarHoverState(true, false, true, true, false, extendTopology) {
+		t.Fatal("a pointer or key press off the taskbar kept the preview retention")
+	}
+	if !taskbarHoverState(true, true, false, true, false, extendTopology) {
+		t.Fatal("an interaction on the taskbar itself ended the direct hover")
+	}
+	// After the retention ended, the preview alone cannot restart the hover:
+	// the next tick has no previous hover.
+	if taskbarHoverState(false, false, true, false, false, extendTopology) {
+		t.Fatal("a preview restarted the hover after an interaction ended it")
+	}
+}
+
+func TestTaskbarPreviewReachInflatesEveryEdge(t *testing.T) {
+	bottom := rect{Left: 0, Top: 912, Right: 1536, Bottom: 960}
+	if got, want := taskbarPreviewReach(bottom), (rect{Left: -384, Top: 528, Right: 1920, Bottom: 1344}); got != want {
+		t.Fatalf("bottom taskbar reach = %v, want %v", got, want)
+	}
+	left := rect{Left: 0, Top: 0, Right: 62, Bottom: 1080}
+	if got, want := taskbarPreviewReach(left), (rect{Left: -496, Top: -496, Right: 558, Bottom: 1576}); got != want {
+		t.Fatalf("left taskbar reach = %v, want %v", got, want)
+	}
+	if got := taskbarPreviewReach(rect{}); got != (rect{}) {
+		t.Fatalf("unknown taskbar reach = %v, want an empty reach", got)
+	}
+}
+
+func TestTaskbarPreviewSurfaceHitRejectsShellHostsAndCursorElsewhere(t *testing.T) {
+	taskbar := rect{Left: 0, Top: 912, Right: 1536, Bottom: 960}
+	reach := taskbarPreviewReach(taskbar)
+	thumbnail := rect{Left: 400, Top: 700, Right: 860, Bottom: 900}
+	if !taskbarPreviewSurfaceHit(point{X: 600, Y: 800}, thumbnail, reach) {
+		t.Fatal("a thumbnail flyout under the cursor did not retain hover")
+	}
+	if taskbarPreviewSurfaceHit(point{X: 600, Y: 200}, thumbnail, reach) {
+		t.Fatal("a thumbnail flyout away from the cursor retained hover")
+	}
+	// Explorer's Alt+Tab island covers the whole work area; left uncloaked, it
+	// used to keep the halo for hours whatever the cursor did.
+	workArea := rect{Left: 0, Top: 0, Right: 1536, Bottom: 912}
+	if taskbarPreviewSurfaceHit(point{X: 600, Y: 800}, workArea, reach) {
+		t.Fatal("a work-area-sized shell host retained hover")
+	}
+	if taskbarPreviewSurfaceHit(point{X: 600, Y: 800}, thumbnail, rect{}) {
+		t.Fatal("a flyout retained hover without a known taskbar")
 	}
 }
 
 func TestTaskbarThumbnailChildHitRetainsOnlyAnExistingTaskbarHover(t *testing.T) {
 	taskbar := rect{Left: 0, Top: 1040, Right: 1920, Bottom: 1080}
+	reach := taskbarPreviewReach(taskbar)
 	flyout := rect{Left: 620, Top: 720, Right: 1300, Bottom: 1040}
 	cursor := point{X: 900, Y: 900}
-	if !taskbarThumbnailChildHit(true, true, cursor, taskbar, flyout) {
+	if !taskbarThumbnailChildHit(true, true, cursor, taskbar, flyout, reach) {
 		t.Fatal("a visible taskbar child under the cursor did not retain hover")
 	}
-	if taskbarThumbnailChildHit(false, true, cursor, taskbar, flyout) {
+	if taskbarThumbnailChildHit(false, true, cursor, taskbar, flyout, reach) {
 		t.Fatal("a taskbar child started hover without a direct taskbar hit")
 	}
-	if taskbarThumbnailChildHit(true, false, cursor, taskbar, flyout) {
+	if taskbarThumbnailChildHit(true, false, cursor, taskbar, flyout, reach) {
 		t.Fatal("a hidden taskbar child retained hover")
 	}
-	if taskbarThumbnailChildHit(true, true, point{X: 900, Y: 1060}, taskbar, flyout) {
+	if taskbarThumbnailChildHit(true, true, point{X: 900, Y: 1060}, taskbar, flyout, reach) {
 		t.Fatal("a cursor still inside the taskbar was treated as flyout hover")
 	}
-	if taskbarThumbnailChildHit(true, true, point{X: 200, Y: 900}, taskbar, flyout) {
+	if taskbarThumbnailChildHit(true, true, point{X: 200, Y: 900}, taskbar, flyout, reach) {
 		t.Fatal("a taskbar child away from the cursor retained hover")
 	}
-	if taskbarThumbnailChildHit(true, true, cursor, taskbar, rect{Left: 900, Top: 900, Right: 902, Bottom: 902}) {
+	if taskbarThumbnailChildHit(true, true, cursor, taskbar, rect{Left: 900, Top: 900, Right: 902, Bottom: 902}, reach) {
 		t.Fatal("an unlaid-out child retained hover")
+	}
+	// A taskbar child can report a stale, oversized rectangle; one reaching
+	// beyond the preview area must not hold the halo wherever the cursor goes.
+	stale := rect{Left: 0, Top: 0, Right: 52428, Bottom: 52428}
+	if taskbarThumbnailChildHit(true, true, cursor, taskbar, stale, reach) {
+		t.Fatal("an oversized taskbar child retained hover")
 	}
 }
 

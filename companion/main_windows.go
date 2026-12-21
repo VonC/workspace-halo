@@ -27,6 +27,7 @@ import (
 const (
 	wsPopup         = uint32(0x80000000)
 	wsChild         = uint32(0x40000000)
+	wsVisible       = uint32(0x10000000)
 	wsExLayered     = uint32(0x00080000)
 	wsExTransparent = uint32(0x00000020)
 	wsExToolWindow  = uint32(0x00000080)
@@ -59,6 +60,11 @@ const (
 	gwlExStyle = int32(-20)
 	gwlStyle   = int32(-16)
 
+	rdwInvalidate  = uint32(0x0001)
+	rdwErase       = uint32(0x0004)
+	rdwAllChildren = uint32(0x0080)
+	rdwFrame       = uint32(0x0400)
+
 	ulwAlpha            = uint32(0x00000002)
 	acSrcOver           = byte(0x00)
 	acSrcAlpha          = byte(0x01)
@@ -79,9 +85,11 @@ const (
 	vkMButton  = uintptr(0x04)
 	vkXButton1 = uintptr(0x05)
 	vkXButton2 = uintptr(0x06)
+	vkBack     = uintptr(0x08)
 	vkShift    = uintptr(0x10)
 	vkMenu     = uintptr(0x12)
 	vkTab      = uintptr(0x09)
+	vkLastKey  = uintptr(0xFE)
 
 	processQueryLimitedInformation = uint32(0x1000)
 	dwmwaCloaked                   = uint32(14)
@@ -135,6 +143,7 @@ var (
 	procPostMessageW                  = user32.NewProc("PostMessageW")
 	procPostQuitMessage               = user32.NewProc("PostQuitMessage")
 	procUpdateLayeredWindow           = user32.NewProc("UpdateLayeredWindow")
+	procRedrawWindow                  = user32.NewProc("RedrawWindow")
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetWinEventHook               = user32.NewProc("SetWinEventHook")
 	procUnhookWinEvent                = user32.NewProc("UnhookWinEvent")
@@ -302,6 +311,10 @@ type application struct {
 	thumbnailVisible  bool
 	taskbarRect       rect
 	enumTaskbarRect   rect
+	previewReach      rect
+	previewHolder     string
+	previewDetail     string
+	loggedHolder      string
 	cursorPos         point
 	shiftDown         bool
 	lastShiftRelease  uint64
@@ -819,10 +832,8 @@ func (a *application) tick() error {
 	a.pollDoubleShift(focused)
 	a.pollAltTab()
 	a.pollTaskbarHover()
-	if a.manualVisible {
-		if !focused || lastInputTime() != a.lastManualInput {
-			a.manualVisible = false
-		}
+	if a.manualVisible && manualHaloEnds(focused, lastInputTime(), a.lastManualInput) {
+		a.manualVisible = false
 	}
 
 	minimized, _, _ := procIsIconic.Call(a.target)
@@ -847,6 +858,7 @@ func (a *application) tick() error {
 		a.taskbarHover,
 		occluded,
 	)
+	strayOverlay := a.reconcileOverlayVisibility()
 	if desired {
 		if err := a.updateGeometryAndBitmap(); err != nil {
 			return err
@@ -857,6 +869,9 @@ func (a *application) tick() error {
 	} else {
 		if err := a.hide(); err != nil {
 			return err
+		}
+		if strayOverlay {
+			a.repaintTarget()
 		}
 	}
 	if reason != a.visibilityReason {
@@ -1001,13 +1016,52 @@ func pointInRect(p point, r rect) bool {
 	return p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom
 }
 
-func taskbarThumbnailChildHit(wasHover, visible bool, cursor point, taskbar, child rect) bool {
+func rectInside(inner, outer rect) bool {
+	return inner.Left >= outer.Left &&
+		inner.Top >= outer.Top &&
+		inner.Right <= outer.Right &&
+		inner.Bottom <= outer.Bottom
+}
+
+// taskbarPreviewDepth is how far, in taskbar thicknesses, a preview may extend
+// from the taskbar that began the hover. The band above a bottom taskbar uses
+// the same depth.
+const taskbarPreviewDepth = 8
+
+// taskbarPreviewReach is the taskbar that began the hover, inflated by
+// taskbarPreviewDepth thicknesses on every side: thumbnail previews open next
+// to their taskbar, whichever edge it sits on. An unknown or unlaid-out
+// taskbar has an empty reach, which no surface fits in.
+func taskbarPreviewReach(taskbar rect) rect {
+	if taskbar.width() <= 2 || taskbar.height() <= 2 {
+		return rect{}
+	}
+	depth := int32(min(taskbar.width(), taskbar.height()) * taskbarPreviewDepth)
+	return rect{
+		Left:   taskbar.Left - depth,
+		Top:    taskbar.Top - depth,
+		Right:  taskbar.Right + depth,
+		Bottom: taskbar.Bottom + depth,
+	}
+}
+
+// taskbarPreviewSurfaceHit accepts a laid-out preview surface only when it
+// lies inside the reach of the taskbar that began the hover and the cursor is
+// on it. A surface the size of the work area, such as the Alt+Tab or Snap
+// island Explorer leaves uncloaked, or a stale child rectangle, can then never
+// hold the hover, and moving the cursor off the preview always releases it.
+func taskbarPreviewSurfaceHit(cursor point, surface, reach rect) bool {
+	return surface.width() > 2 &&
+		surface.height() > 2 &&
+		rectInside(surface, reach) &&
+		pointInRect(cursor, surface)
+}
+
+func taskbarThumbnailChildHit(wasHover, visible bool, cursor point, taskbar, child, reach rect) bool {
 	return wasHover &&
 		visible &&
-		child.width() > 2 &&
-		child.height() > 2 &&
 		!pointInRect(cursor, taskbar) &&
-		pointInRect(cursor, child)
+		taskbarPreviewSurfaceHit(cursor, child, reach)
 }
 
 // taskbarThumbnailBandHit covers Windows 11 composition-only previews. Those
@@ -1018,7 +1072,7 @@ func taskbarThumbnailBandHit(wasHover bool, cursor point, taskbar rect) bool {
 	if !wasHover || taskbar.width() <= 2 || taskbar.height() <= 2 {
 		return false
 	}
-	depth := int32(taskbar.height() * 8)
+	depth := int32(taskbar.height() * taskbarPreviewDepth)
 	return cursor.X >= taskbar.Left &&
 		cursor.X < taskbar.Right &&
 		cursor.Y >= taskbar.Top-depth &&
@@ -1042,17 +1096,22 @@ var taskbarChildEnumProc = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
 		app.cursorPos,
 		app.enumTaskbarRect,
 		r,
+		app.previewReach,
 	) {
 		return 1
 	}
 	app.thumbnailVisible = true
+	app.previewHolder = "child"
+	app.previewDetail = fmt.Sprintf("class=%q rect=%v", windowClass(hwnd), r)
 	return 0
 })
 
-// taskbarEnumProc visits top-level windows until it finds either the taskbar
-// under the cursor, a taskbar-owned child hover flyout, or a laid-out classic
-// top-level thumbnail flyout. Shell flyouts live in z-bands that a sibling walk
-// from an application window cannot see, so detection starts at EnumWindows.
+// taskbarEnumProc visits every top-level window, stopping only at the taskbar
+// under the cursor, and records on the way a taskbar-owned child hover flyout
+// or a classic top-level thumbnail flyout under the cursor. Shell flyouts live
+// in z-bands that a sibling walk from an application window cannot see, so
+// detection starts at EnumWindows. A flyout never stops the walk: a direct
+// taskbar hit later in the z-order must still be seen.
 var taskbarEnumProc = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
 	app := activeApp
 	if app == nil {
@@ -1072,63 +1131,117 @@ var taskbarEnumProc = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
 			app.taskbarHit = true
 			return 0
 		}
-		if app.taskbarHover {
+		if app.taskbarHover && !app.thumbnailVisible {
 			app.enumTaskbarRect = r
 			procEnumChildWindows.Call(hwnd, taskbarChildEnumProc, 0)
-			if app.thumbnailVisible {
-				return 0
-			}
 		}
 		return 1
 	}
-	if !isTaskbarThumbnailClass(class) || isCloaked(hwnd) {
+	if app.thumbnailVisible || !app.taskbarHover || !isTaskbarThumbnailClass(class) || isCloaked(hwnd) {
 		return 1
 	}
 	r, err := windowRect(hwnd)
-	if err != nil || r.width() <= 2 || r.height() <= 2 {
+	if err != nil || !taskbarPreviewSurfaceHit(app.cursorPos, r, app.previewReach) {
 		return 1
 	}
 	path, err := processImagePath(hwnd)
 	if err == nil && strings.EqualFold(filepath.Base(path), "explorer.exe") {
 		app.thumbnailVisible = true
-		return 0
+		app.previewHolder = "flyout"
+		app.previewDetail = fmt.Sprintf("class=%q rect=%v", class, r)
 	}
 	return 1
 })
 
-func taskbarHoverState(wasHover, taskbarHit, thumbnailVisible, topologyPending bool, topology uint32) bool {
+// taskbarHoverState starts the hover on a direct taskbar hit. Outside
+// Duplicate mode, a preview under the cursor then retains it until the user
+// interacts with something else: a pointer press or a key press while the
+// cursor is off the taskbar ends the retention, and only a new direct hit
+// starts the hover again.
+func taskbarHoverState(wasHover, taskbarHit, previewHover, interacted, topologyPending bool, topology uint32) bool {
 	return taskbarHit ||
-		(wasHover && thumbnailVisible && !topologyPending && topology != displayConfigTopologyClone)
+		(wasHover && previewHover && !interacted && !topologyPending && topology != displayConfigTopologyClone)
 }
 
-// pollTaskbarHover starts on a direct taskbar hit. Outside Duplicate mode, an
-// taskbar-owned child or an already-visible classic thumbnail flyout then keeps
-// the hover active until it closes. Requiring the previous hover prevents Task
-// View or another shell surface from starting the trigger independently.
+// previewInteraction names the input that proves the user is no longer only
+// looking at taskbar previews: a pointer button or a keyboard key held down.
+// Clicking a miniature activates its window and closes the previews; clicking
+// or typing anywhere else means work has resumed in an application.
+func previewInteraction() string {
+	if pointerButtonDown() {
+		return "pointer press"
+	}
+	if key, down := keyboardKeyDown(); down {
+		return fmt.Sprintf("key press vk=0x%02X", key)
+	}
+	return ""
+}
+
+// pollTaskbarHover starts on a direct taskbar hit. Outside Duplicate mode, a
+// taskbar-owned child, a classic thumbnail flyout or the band above a bottom
+// taskbar then keeps the hover active while the cursor stays on it, inside
+// the reach of the taskbar that began the hover, and no pointer or key press
+// happens. Requiring the previous hover prevents Task View or another shell
+// surface from starting the trigger independently.
 func (a *application) pollTaskbarHover() {
 	a.taskbarHit = false
 	a.thumbnailVisible = false
+	a.previewHolder, a.previewDetail = "", ""
+	a.previewReach = taskbarPreviewReach(a.taskbarRect)
 	a.cursorPos = point{X: -2147483648, Y: -2147483648}
 	if result, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&a.cursorPos))); result == 0 {
 		a.cursorPos = point{X: -2147483648, Y: -2147483648}
 	}
 	procEnumWindows.Call(taskbarEnumProc, 0)
-	thumbnailHover := a.thumbnailVisible || taskbarThumbnailBandHit(
-		a.taskbarHover,
-		a.cursorPos,
-		a.taskbarRect,
-	)
+	previewHover := a.thumbnailVisible
+	if !previewHover && taskbarThumbnailBandHit(a.taskbarHover, a.cursorPos, a.taskbarRect) {
+		previewHover = true
+		a.previewHolder = "band"
+		a.previewDetail = fmt.Sprintf("taskbar=%v", a.taskbarRect)
+	}
+	interaction := ""
+	if a.taskbarHover && !a.taskbarHit && previewHover {
+		interaction = previewInteraction()
+	}
 	hover := taskbarHoverState(
 		a.taskbarHover,
 		a.taskbarHit,
-		thumbnailHover,
+		previewHover,
+		interaction != "",
 		a.topologyDirty,
 		a.displayTopology,
 	)
-	if hover && !a.taskbarHover {
-		a.logger.Printf("taskbar hover")
-	}
+	a.logTaskbarHover(hover, previewHover, interaction)
 	a.taskbarHover = hover
+}
+
+// logTaskbarHover writes the start of the hover, each change of the preview
+// surface retaining it, and why it ended, so a halo that lingers on taskbar
+// hover can be traced to the surface that held it.
+func (a *application) logTaskbarHover(hover, previewHover bool, interaction string) {
+	switch {
+	case hover && !a.taskbarHover:
+		a.logger.Printf("taskbar hover")
+	case !hover && a.taskbarHover:
+		reason := "cursor left the taskbar and its previews"
+		switch {
+		case interaction != "":
+			reason = interaction
+		case previewHover:
+			reason = "display topology"
+		}
+		a.logger.Printf("taskbar hover ended: %s", reason)
+	}
+	holder := ""
+	if hover && !a.taskbarHit {
+		holder = a.previewHolder
+	}
+	if holder != a.loggedHolder {
+		if holder != "" {
+			a.logger.Printf("taskbar hover retained by %s %s", holder, a.previewDetail)
+		}
+		a.loggedHolder = holder
+	}
 }
 
 func (a *application) pollDoubleShift(focused bool) {
@@ -1144,10 +1257,25 @@ func (a *application) pollDoubleShift(focused bool) {
 	triggered, nextRelease := doubleShiftRelease(a.lastShiftRelease, now)
 	a.lastShiftRelease = nextRelease
 	if triggered {
-		a.manualVisible = true
-		a.lastManualInput = lastInputTime()
-		a.logger.Printf("double-shift gesture")
+		a.requestManualHalo(lastInputTime())
 	}
+}
+
+// requestManualHalo shows the halo a double-Shift gesture asked for until the
+// next input after input. The gesture, made in the focused window, also
+// acknowledges a pending activation halo: otherwise that halo would take over
+// once the requested one ends, and moving the mouse would not clear it.
+func (a *application) requestManualHalo(input uint32) {
+	a.manualVisible = true
+	a.lastManualInput = input
+	a.activationVisible = false
+	a.logger.Printf("double-shift gesture")
+}
+
+// manualHaloEnds ends the requested halo on focus loss or on any input, a
+// mouse move included, after the gesture's own last input.
+func manualHaloEnds(focused bool, lastInput, manualInput uint32) bool {
+	return !focused || lastInput != manualInput
 }
 
 func doubleShiftRelease(lastRelease, now uint64) (triggered bool, nextRelease uint64) {
@@ -1218,6 +1346,35 @@ func (a *application) hide() error {
 		a.visible = false
 	}
 	return nil
+}
+
+// overlayShown reads the overlay's own WS_VISIBLE bit. Unlike IsWindowVisible
+// it ignores the VS Code parent, so a halo left shown under a hidden or
+// minimized parent still counts as shown and is still hidden.
+func (a *application) overlayShown() bool {
+	style, _, _ := procGetWindowLongPtrW.Call(a.overlay, signedInt32Argument(gwlStyle))
+	return uint32(style)&wsVisible != 0
+}
+
+// reconcileOverlayVisibility checks, on every tick, that the overlay is really
+// in the state show and hide recorded, adopts the observed state when it is
+// not, and reports a halo found shown while recorded hidden: hide alone would
+// then skip it forever.
+func (a *application) reconcileOverlayVisibility() bool {
+	shown := a.overlayShown()
+	if shown == a.visible {
+		return false
+	}
+	a.logger.Printf("overlay visibility drift: recorded=%t actual=%t", a.visible, shown)
+	a.visible = shown
+	return shown
+}
+
+// repaintTarget invalidates the VS Code window, its frame and its children
+// without waiting for the repaint, so no pixel of a halo hidden after a drift
+// survives.
+func (a *application) repaintTarget() {
+	procRedrawWindow.Call(a.target, 0, 0, uintptr(rdwInvalidate|rdwErase|rdwAllChildren|rdwFrame))
 }
 
 func (a *application) placeDirectlyAboveTarget() {
@@ -1779,6 +1936,17 @@ func pointerButtonDown() bool {
 		}
 	}
 	return false
+}
+
+// keyboardKeyDown reports the first keyboard key held down. Virtual keys below
+// VK_BACK are the mouse buttons and VK_CANCEL, left to pointerButtonDown.
+func keyboardKeyDown() (uintptr, bool) {
+	for key := vkBack; key <= vkLastKey; key++ {
+		if asyncKeyDown(key) {
+			return key, true
+		}
+	}
+	return 0, false
 }
 
 func lastInputTime() uint32 {
