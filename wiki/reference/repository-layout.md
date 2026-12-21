@@ -21,7 +21,7 @@ The source tree of the extension, its native host, and their build scripts.
 
 | File | Role |
 | --- | --- |
-| `package.json` | Extension manifest: `ui` extension kind, `onStartupFinished` activation, the `workspaceHalo.*` configuration schema, and the npm scripts |
+| `package.json` | Extension manifest: `ui` extension kind, `onStartupFinished` activation, the `workspaceHalo.*` configuration schema, the npm scripts, and the [dependency overrides](#npm-dependency-overrides) |
 | `esbuild.mjs` | Bundles `src/extension.ts` to `dist/extension.js` |
 | `build.bat` | Full build: environment, dependencies, test gate, commit-named VSIX packaging and provenance verification; `build.bat notest` skips the test gate |
 | `version.bat` | Audits a built VSIX's internal version, Git identity, local version tag, and SHA-256 |
@@ -42,6 +42,24 @@ The source tree of the extension, its native host, and their build scripts.
 | `test` | Type check, then the Node test suite under `test/` |
 | `vscode:prepublish` | `build:native`, `compile`, then `build:provenance`, chained automatically by packaging |
 | `package:vsix` | `vsce package --target win32-x64` producing the VSIX |
+
+## npm dependency overrides
+
+The `overrides` field of `package.json` forces one transitive dependency,
+scoped to the tree of the `@vscode/vsce` packaging tool:
+
+| Package | Forced range | Reason |
+| --- | --- | --- |
+| `minimatch` | `^11.0.8` | vsce `4.1.1` asks for `^10.2.6`; no 10.x fix |
+
+Every minimatch 10 release is affected by CVE-2026-118764, a denial of
+service through amplified glob parts, and by CVE-2026-140006, where
+`minimatch.escape()` output matches more or less than its literal input.
+Release `11.0.8` fixes both. vsce `4.1.1` only calls
+`minimatch(path, pattern, { dot: true })`, which minimatch 11 keeps. It does
+not use what 11 removed (`makeRe()`, the `regexp` property, `matchOne()`),
+and the VSIX it packages holds the same files. Drop the override once a stable
+vsce release declares minimatch 11 itself, as its `4.1.2` prereleases do.
 
 ## Helper scripts
 
