@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.0.25
+
+- Stop a halo from staying on screen after the cursor leaves the taskbar: a
+  thumbnail flyout, a taskbar child or the band above the taskbar now keeps the
+  hover only while the cursor is on it and it lies within the taskbar's reach,
+  and a click or key press off the taskbar ends it.
+- Hide and repaint a halo found shown while it should be hidden, and log which
+  surface held a taskbar hover and why the hover ended.
+- Let a double-Shift dismiss a pending activation halo, so the next input
+  clears every halo it showed.
+- Upgrade the `@vscode/vsce` packaging tool to 4.1.1 and update its lockfile
+  entries for 22 security advisories; none of them ships in the extension.
+
 ## 0.0.24
 
 - Stop VS Code windows from taking turns coming to the front after a monitor

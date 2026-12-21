@@ -1,48 +1,50 @@
-0.0.24 -- Observed, Not Ordered
+0.0.25 -- Out of Reach
 
-The host trusts IsIconic readings over WinEvents that arrive late
+A taskbar hover now ends when the cursor leaves the taskbar's reach
 
-- Three Monitors to One, One Restore per Minimize
-  -- Unplugging a dock no longer sends VS Code windows back to the front
-- Nine Files and Twelve Advisories
-  -- A VSIX without review files and a lockfile past its CVEs
+- Four Hours to One Click
+  -- A halo no longer outlives the cursor leaving the taskbar
+- Twenty-Two Advisories, One Override
+  -- vsce 4.1.1 and a minimatch override clear the packaging toolchain
 
-This release fixes the minimize loop seen after a monitor unplug. The
-native host used to decide from WinEvent order, so minimize events that
-Windows delivered seconds late, or reordered, after a display change
-restarted the thumbnail-halo replay and restored windows nobody asked for.
-The host now reads IsIconic on every 25 ms tick, on each minimize event
-and around its own ShowWindow calls, and intercepts only a shown-to-iconic
-edge it did not cause, observed within 500 ms. Minimizes of unknown age,
-an own call that stays unsettled for 1 s, and more than two interceptions
-within 2 s per window go through without the halo, and every decision is
-one line in native-host.log.
+This release fixes halos that stayed on screen long after the cursor left
+the taskbar. The taskbar hover trigger outranks focus, and three preview
+surfaces kept it alive whatever the cursor did: any uncloaked Explorer
+window with a thumbnail class, any taskbar child under the cursor whatever
+its size, and a band eight taskbar heights deep above the taskbar. No click
+or key press ended it, and native-host.log showed one unfocused window held
+in taskbar-hover for more than four hours, through several Alt+Tab
+gestures. A surface now holds the hover only while the cursor is on it and
+it fits inside the taskbar's reach, and a pointer or key press off the
+taskbar ends the hover. Each tick also checks that a halo shown on screen
+is one that should be shown, and a double-Shift dismisses a pending
+activation halo instead of handing over to it.
 
-The release also tidies what ships and how it is built. The VSIX now holds
-only the manifest, the documents, the icon, the bundled extension and the
-native host, instead of 308 files that included the local review folder.
-The fast-uri, js-yaml and undici lockfile entries used by the packaging
-tool move past twelve Dependabot advisories, and senv.bat repairs a stale
-npm-lock filter path on its own.
+The release also moves the packaging tool to @vscode/vsce 4.1.1 and
+updates its lockfile, closing 22 advisories reported on packages that only
+run at build time. The VSIX keeps the same files, with an identical
+manifest, bundle, changelog and images.
 
 ### Key changes
 
-- **Observed-edge minimize interception**: the pure model in
-  minimize_windows.go and the hook controller in minimize_hook_windows.go
-  replace the event-order state machine, with a 500 ms lateness bound, a
-  1 s settle timeout, a session latch and a per-window cap of two
-  interceptions in 2 s, rearmed after 5 s of quiet. Two manual
-  three-to-one unplugs on the committed build show at most one restore per
-  minimize and no window coming back on its own.
+- **Taskbar hover bounded by reach and input**: taskbarPreviewReach and
+  taskbarPreviewSurfaceHit accept only a laid-out surface under the cursor
+  inside the taskbar rectangle inflated by eight thicknesses, for both
+  thumbnail flyouts and taskbar children. A pointer button or key held
+  down off the taskbar ends the retention, the band included, and the
+  "taskbar hover retained by" and "taskbar hover ended:" log lines name
+  the surface and the reason.
 
-- **A VSIX with only the extension runtime**: .vscodeignore now excludes
-  .reviews/, the docs/vX.Y.Z/ effort folders, .review-validation,
-  install.bat and version.bat, so the package drops from 308 files to 9
-  and no review artifact or step note leaves the machine that built it.
+- **Overlay visibility reconciled every tick**: reconcileOverlayVisibility
+  compares the overlay's own WS_VISIBLE bit with the recorded state, logs
+  "overlay visibility drift", and hides then repaints a halo found shown
+  while it should be hidden. A double-Shift made while the activation
+  halo is pending now dismisses it, so the next mouse move clears every
+  halo it showed.
 
-- **Packaging toolchain past twelve advisories**: lockfile-only updates of
-  fast-uri to 3.1.8 (CVE-2026-18446, CVE-2026-75931, CVE-2026-75899,
-  CVE-2026-75975, CVE-2026-76172), js-yaml to 4.3.2 (CVE-2026-84375 and
-  GHSA-5p4m-2wfm-xmqj) and undici to 7.30.0 (CVE-2026-13697,
-  CVE-2026-16728, CVE-2026-16729, CVE-2026-14643, CVE-2026-15157), all
-  pulled in by @vscode/vsce and never packaged into the extension.
+- **Packaging toolchain past 22 advisories**: lockfile updates of undici,
+  markdown-it, fast-uri and @azure/identity close 14 of them. @vscode/vsce
+  4.1.1 drops glob, cheerio and css-what, and an overrides entry gives its
+  tree minimatch 11, closing the glob, css-what and minimatch advisories;
+  brace-expansion, qs and semver updates close the last three. None of
+  these packages ships in the extension.
