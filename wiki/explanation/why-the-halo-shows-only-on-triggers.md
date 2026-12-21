@@ -24,15 +24,20 @@ precedence, are listed in [display triggers](../reference/display-triggers.md).
 ## Focus acknowledges, explicit triggers override
 
 The activation halo stays until you acknowledge the window: the first mouse
-click while it is focused dismisses it, and a window that starts unfocused is
-dismissed as soon as it gains focus. From then on, focus suppresses the
+click or double-Shift while it is focused dismisses it, and a window that
+starts unfocused is dismissed as soon as it gains focus. A double-Shift made
+while the activation halo is pending therefore shows the requested halo, and
+the next input clears both. From then on, focus suppresses the
 ambient overlap halo: a focused window never shows a halo just because another
 window touches its frame.
 
 Explicit triggers keep priority over that suppression. Double-Shift and
 taskbar hovering both show the halo of a focused window, because in both cases
 you asked for identification. Double-Shift then hides on the very next input,
-so the halo never lingers.
+so the halo never lingers. Taskbar hovering lasts only while the cursor stays
+on the taskbar or on a preview next to it, and a click or a key press away
+from the taskbar ends it at once: moving back into your work, or starting to
+type, always removes it.
 
 ## No halo can trigger another halo
 

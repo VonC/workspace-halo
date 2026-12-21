@@ -24,6 +24,7 @@ Background and reasoning: understand why the extension is built this way.
 - [Why the halo shows only on triggers](explanation/why-the-halo-shows-only-on-triggers.md)
 - [How the host finds its VS Code window](explanation/how-the-host-finds-its-window.md)
 - [How the overlay stays inside its window](explanation/how-the-overlay-stays-inside-its-window.md)
+- [Why a halo could outlive its taskbar hover](explanation/why-a-halo-could-outlive-its-taskbar-hover.md)
 - [How colors keep their contrast](explanation/how-colors-keep-their-contrast.md)
 
 ## 🎓 Tutorials

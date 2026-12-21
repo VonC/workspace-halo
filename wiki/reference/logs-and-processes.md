@@ -27,6 +27,21 @@ bound window (`bound to hwnd=...`), every visibility change
 (`visibility=<reason>`), trigger events (`alt-tab gesture`, `taskbar hover`,
 `double-shift gesture`), and the minimize interception steps.
 
+The taskbar hover trigger writes, besides its start (`taskbar hover`):
+
+- `taskbar hover retained by band|child|flyout <details>` each time a
+  different kind of preview surface keeps the trigger after the cursor left
+  the taskbar, with the taskbar rectangle for the band, or the window class
+  and rectangle for a child or a flyout;
+- `taskbar hover ended: <reason>` when it stops, with
+  `cursor left the taskbar and its previews`, `pointer press`,
+  `key press vk=0x<code>` or `display topology`.
+
+When the overlay is not in the state the host recorded,
+`overlay visibility drift: recorded=<bool> actual=<bool>` precedes its
+correction. How to read these lines for a halo that stays visible is shown in
+[why a halo could outlive its taskbar hover](../explanation/why-a-halo-could-outlive-its-taskbar-hover.md).
+
 The minimize interception writes one line per decision:
 
 - `minimize edge: shown->iconic age<=<n>ms action=<action>` for an observed

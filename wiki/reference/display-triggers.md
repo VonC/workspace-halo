@@ -10,9 +10,9 @@ changes.
 | Priority | Reason | Halo | Condition | Ends when |
 | --- | --- | --- | --- | --- |
 | 1 | `double-shift` | shown | Two Shift press-and-release gestures within 400 ms while the window is focused | The next input anywhere (system last-input change) or focus loss |
-| 2 | `activation` | shown | The host has just bound; shown immediately, even unfocused | First mouse-button press while focused, or gaining focus when initially unfocused |
+| 2 | `activation` | shown | The host has just bound; shown immediately, even unfocused | First mouse-button press or double-Shift gesture while focused, or gaining focus when initially unfocused |
 | 3 | `alt-tab` | shown | Alt is held and Tab has been pressed, on any monitor | Alt is released |
-| 4 | `taskbar-hover` | shown | The cursor is inside a taskbar window (`Shell_TrayWnd` or `Shell_SecondaryTrayWnd`), even while the window is focused; outside Duplicate mode, the miniature band above that taskbar, a taskbar-owned composition child, or a classic top-level thumbnail flyout keeps the trigger active | The cursor leaves the taskbar and its miniature region |
+| 4 | `taskbar-hover` | shown | The cursor is inside a taskbar window (`Shell_TrayWnd` or `Shell_SecondaryTrayWnd`), even while the window is focused; outside Duplicate mode, the cursor on the miniature band above that taskbar, on a taskbar-owned composition child or on a classic top-level thumbnail flyout keeps the trigger active, as detailed below | The cursor leaves the taskbar and its previews, or a pointer button or a key is pressed while the cursor is off the taskbar |
 | 5 | `minimized` | shown | The window is minimized, a minimize interception waits for its replay, or an own restore or replay has not settled yet | The window is restored, with no interception or own call pending |
 | 6 | `focused` | hidden | The window is foreground and no higher state applies | Focus is lost |
 | 7 | `occluded` | shown | Another window partially covers this one | The overlap ends |
@@ -25,6 +25,40 @@ The `occluded` trigger is also suspended while Windows reports the Win+P
 **Duplicate** (clone) topology. Other explicit triggers remain available in
 that mode, but thumbnail-flyout hover does not extend `taskbar-hover` beyond
 the taskbar itself.
+
+Each tick applies its result to the overlay only after checking the overlay's
+own visibility bit against the state the host recorded. On a difference the
+host logs the drift and adopts the observed state; a halo found shown while it
+should be hidden is then hidden, and the VS Code window is asked to repaint.
+
+## Taskbar hover retention details
+
+Only a direct taskbar hit starts `taskbar-hover`. Once started, the trigger
+survives the cursor leaving the taskbar only while the cursor is on one of
+these preview surfaces:
+
+- the band above a bottom taskbar, as wide as that taskbar and eight
+  taskbar heights deep, where Windows 11 draws miniatures without a window of
+  their own;
+- a visible child window of a taskbar, laid out (wider and taller than 2
+  pixels);
+- a visible, uncloaked top-level window of `explorer.exe` with a thumbnail
+  class (`TaskListThumbnailWnd`, `Microsoft.UI.Content.PopupWindowSiteBridge`,
+  or a class starting with `XamlExplorerHostIslandWindow`).
+
+A child or top-level surface counts only if it lies entirely inside the
+preview reach: the rectangle of the taskbar that started the hover, enlarged
+by eight taskbar thicknesses on every side. Explorer reuses the thumbnail
+window classes for surfaces as large as the work area, such as the Alt+Tab
+island, and a taskbar child can report a stale oversized rectangle; neither
+can keep the halo, wherever the cursor goes.
+
+The retention also ends as soon as a pointer button or a keyboard key is held
+down while the cursor is off the taskbar: clicking a miniature closes the
+previews, and clicking or typing anywhere else means work has resumed in an
+application. A new direct taskbar hit is then required. The halo that lingered
+for hours before these rules is described in
+[why a halo could outlive its taskbar hover](../explanation/why-a-halo-could-outlive-its-taskbar-hover.md).
 
 ## Occlusion detection details
 
@@ -80,6 +114,7 @@ a continuing stream of minimizes keeps it closed.
 | --- | --- | --- |
 | Poll tick | 25 ms | Evaluation cadence of all triggers |
 | Double-Shift window | 400 ms | Maximal delay between the two Shift releases |
+| Preview depth | 8 taskbar thicknesses | Band depth, preview reach margin |
 | Minimize replay delay | 75 ms | Delay before replaying an intercepted minimize with the halo composed |
 | Lateness bound | 500 ms | Maximal age of the last shown reading for a minimize to be intercepted |
 | Settle timeout | 1000 ms | Delay for an own restore or replay to reach its expected state before interception is latched off |
